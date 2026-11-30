@@ -1,0 +1,926 @@
+openapi: "3.0.3"
+info:
+  title: "Volunteer Shift Booking REST API"
+  version: "1.0.0"
+  description: "REST API інформаційної системи обліку та бронювання волонтерських змін (Варіант 8, capacity = 1). Узгоджено з предметною областю (ПР №1), DFD-моделлю (ПР №2) та ERD / словником даних (ПР №3)."
+servers:
+  - url: "http://localhost:4010"
+    description: "Локальний Mock API сервер (Stoplight Prism)"
+tags:
+  - name: "volunteer_events"
+    description: "Управління волонтерськими заходами"
+  - name: "shift_slots"
+    description: "Часові слоти волонтерських змін"
+  - name: "volunteers"
+    description: "Профілі зареєстрованих волонтерів"
+  - name: "bookings"
+    description: "Бронювання волонтерських змін (capacity = 1)"
+paths:
+  "/volunteer-events":
+    get:
+      tags:
+        - "volunteer_events"
+      summary: "Отримання списку волонтерських івентів"
+      description: "Повертає перелік волонтерських заходів з підтримкою фільтрації, сортування та пагінації."
+      parameters:
+        - name: "event_category"
+          in: "query"
+          required: false
+          description: "Фільтр за категорією заходу"
+          schema:
+            $ref: "#/components/schemas/EventCategory"
+        - name: "is_active"
+          in: "query"
+          required: false
+          description: "Фільтр за статусом активності заходу"
+          schema:
+            type: "boolean"
+            default: true
+        - name: "limit"
+          in: "query"
+          required: false
+          description: "Кількість записів на сторінку"
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: "offset"
+          in: "query"
+          required: false
+          description: "Зміщення від початку вибірки"
+          schema:
+            type: "integer"
+            minimum: 0
+            default: 0
+        - name: "sort"
+          in: "query"
+          required: false
+          description: "Поле та напрямок сортування"
+          schema:
+            type: "string"
+            enum:
+              - "created_at"
+              - "-created_at"
+              - "title"
+              - "-title"
+            default: "-created_at"
+      responses:
+        200:
+          description: "Успішне отримання списку волонтерських івентів"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/VolunteerEventListResponse"
+              examples:
+                default:
+                  value:
+                    items:
+                      - event_id: "11111111-1111-4111-8111-111111111111"
+                        coordinator_id: "22222222-2222-4222-8222-222222222222"
+                        title: "Фасування продуктових наборів (Правий берег)"
+                        description: "Сортування та пакування гуманітарних коробок на складі"
+                        location_address: "м. Київ, вул. Промислова, 14"
+                        event_category: "humanitarian_aid"
+                        is_active: true
+                        created_at: "2026-11-10T09:00:00Z"
+                        updated_at: "2026-11-10T09:00:00Z"
+                    total: 1
+                    limit: 20
+                    offset: 0
+        400:
+          description: "Некоректні параметри запиту"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+  "/volunteer-events/{event_id}/availability":
+    get:
+      tags:
+        - "volunteer_events"
+      summary: "Отримання доступності змін івенту за період"
+      description: "Динамічно обчислює доступні для бронювання слоти обраного івенту у заданому часовому діапазоні. Похідна ознака is_available не зберігається у БД, а розраховується за умовами: shift_slot.is_active = true, start_at > current_timestamp_utc та відсутність активного бронювання (status IN ('requested', 'confirmed')) згідно з правилом capacity = 1."
+      parameters:
+        - name: "event_id"
+          in: "path"
+          required: true
+          description: "UUID волонтерського івенту"
+          schema:
+            type: "string"
+            format: "uuid"
+        - name: "start_at"
+          in: "query"
+          required: false
+          description: "Початок періоду пошуку (ISO 8601 UTC)"
+          schema:
+            type: "string"
+            format: "date-time"
+        - name: "end_at"
+          in: "query"
+          required: false
+          description: "Кінець періоду пошуку (ISO 8601 UTC)"
+          schema:
+            type: "string"
+            format: "date-time"
+      responses:
+        200:
+          description: "Перелік доступних часових слотів для обраного заходу"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/EventAvailabilityResponse"
+              examples:
+                available_slots:
+                  value:
+                    event_id: "11111111-1111-4111-8111-111111111111"
+                    capacity_per_slot: 1
+                    available_slots:
+                      - slot_id: "33333333-3333-4333-8333-333333333333"
+                        event_id: "11111111-1111-4111-8111-111111111111"
+                        start_at: "2026-12-05T08:00:00Z"
+                        end_at: "2026-12-05T12:00:00Z"
+                        is_active: true
+                        created_at: "2026-11-12T10:15:00Z"
+                        updated_at: "2026-11-12T10:15:00Z"
+        404:
+          description: "Волонтерський івент не знайдено"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                event_not_found:
+                  value:
+                    error: "reference_not_found"
+                    message: "Volunteer event was not found"
+                    details:
+                      - attribute: "event_id"
+                        issue: "entity_does_not_exist"
+                    request_id: "req_40401"
+  "/shift-slots":
+    get:
+      tags:
+        - "shift_slots"
+      summary: "Отримання списку часових слотів змін"
+      description: "Повертає колекцію часових слотів з підтримкою фільтрації за івентом та часом, сортування та offset-пагінації."
+      parameters:
+        - name: "event_id"
+          in: "query"
+          required: false
+          description: "Фільтр за UUID волонтерського івенту"
+          schema:
+            type: "string"
+            format: "uuid"
+        - name: "start_at"
+          in: "query"
+          required: false
+          description: "Мінімальний час початку зміни (ISO 8601 UTC)"
+          schema:
+            type: "string"
+            format: "date-time"
+        - name: "end_at"
+          in: "query"
+          required: false
+          description: "Максимальний час завершення зміни (ISO 8601 UTC)"
+          schema:
+            type: "string"
+            format: "date-time"
+        - name: "is_active"
+          in: "query"
+          required: false
+          description: "Фільтр за активністю слота"
+          schema:
+            type: "boolean"
+        - name: "limit"
+          in: "query"
+          required: false
+          description: "Максимальна кількість слотів у відповіді"
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: "offset"
+          in: "query"
+          required: false
+          description: "Кількість пропущених записів (зміщення)"
+          schema:
+            type: "integer"
+            minimum: 0
+            default: 0
+        - name: "sort"
+          in: "query"
+          required: false
+          description: "Сортування слотів (префікс '-' означає спадання)"
+          schema:
+            type: "string"
+            enum:
+              - "start_at"
+              - "-start_at"
+              - "created_at"
+              - "-created_at"
+            default: "start_at"
+      responses:
+        200:
+          description: "Успішне отримання списку часових слотів"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ShiftSlotListResponse"
+              examples:
+                slots_page:
+                  value:
+                    items:
+                      - slot_id: "33333333-3333-4333-8333-333333333333"
+                        event_id: "11111111-1111-4111-8111-111111111111"
+                        start_at: "2026-12-05T08:00:00Z"
+                        end_at: "2026-12-05T12:00:00Z"
+                        is_active: true
+                        created_at: "2026-11-12T10:15:00Z"
+                        updated_at: "2026-11-12T10:15:00Z"
+                      - slot_id: "44444444-4444-4444-8444-444444444444"
+                        event_id: "11111111-1111-4111-8111-111111111111"
+                        start_at: "2026-12-05T13:00:00Z"
+                        end_at: "2026-12-05T17:00:00Z"
+                        is_active: true
+                        created_at: "2026-11-12T10:16:00Z"
+                        updated_at: "2026-11-12T10:16:00Z"
+                    total: 2
+                    limit: 20
+                    offset: 0
+        422:
+          description: "Помилка валідації параметрів фільтрації або пагінації"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+  "/bookings":
+    get:
+      tags:
+        - "bookings"
+      summary: "Отримання списку бронювань"
+      description: "Повертає список бронювань з можливістю фільтрації за волонтером, слотом або статусом."
+      parameters:
+        - name: "volunteer_id"
+          in: "query"
+          required: false
+          description: "Фільтр за UUID волонтера"
+          schema:
+            type: "string"
+            format: "uuid"
+        - name: "slot_id"
+          in: "query"
+          required: false
+          description: "Фільтр за UUID часового слота"
+          schema:
+            type: "string"
+            format: "uuid"
+        - name: "status"
+          in: "query"
+          required: false
+          description: "Фільтр за статусом бронювання"
+          schema:
+            $ref: "#/components/schemas/BookingStatus"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: "offset"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 0
+            default: 0
+        - name: "sort"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            enum:
+              - "created_at"
+              - "-created_at"
+            default: "-created_at"
+      responses:
+        200:
+          description: "Список бронювань"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/BookingListResponse"
+    post:
+      tags:
+        - "bookings"
+      summary: "Створення нового бронювання волонтерської зміни"
+      description: "Ключовий бізнес-сценарій системи. Реєструє запис волонтера на вільний слот зі статусом 'requested'. Перевіряє існування та активність shift_slot, volunteer_event і volunteer, а також контролює правило capacity = 1 (наявність не більше одного активного бронювання у статусі 'requested' або 'confirmed')."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/BookingCreateRequest"
+            examples:
+              valid_booking:
+                summary: "Коректний запит на бронювання вільної зміни"
+                value:
+                  slot_id: "33333333-3333-4333-8333-333333333333"
+                  volunteer_id: "55555555-5555-4555-8555-555555555555"
+                  volunteer_note: "Маю досвід роботи на гуманітарному складі, прибуду за 15 хв."
+              conflict_booking:
+                summary: "Спроба забронювати вже зайнятий слот (capacity = 1)"
+                value:
+                  slot_id: "33333333-3333-4333-8333-333333333333"
+                  volunteer_id: "66666666-6666-4666-8666-666666666666"
+                  volunteer_note: "Готовий вийти на зміну"
+      responses:
+        201:
+          description: "Бронювання успішно створено"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Booking"
+              examples:
+                created:
+                  value:
+                    booking_id: "77777777-7777-4777-8777-777777777777"
+                    slot_id: "33333333-3333-4333-8333-333333333333"
+                    volunteer_id: "55555555-5555-4555-8555-555555555555"
+                    status: "requested"
+                    volunteer_note: "Маю досвід роботи на гуманітарному складі, прибуду за 15 хв."
+                    created_at: "2026-11-30T15:20:00Z"
+                    updated_at: "2026-11-30T15:20:00Z"
+                    cancelled_at: null
+        404:
+          description: "Слот або волонтера не знайдено"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                slot_not_found:
+                  value:
+                    error: "reference_not_found"
+                    message: "Referenced shift slot was not found"
+                    details:
+                      - attribute: "slot_id"
+                        issue: "entity_does_not_exist"
+                    request_id: "req_90404"
+        409:
+          description: "Конфлікт стану системи: слот вже зайнятий (порушення capacity = 1) або неактивний"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                slot_unavailable:
+                  value:
+                    error: "slot_unavailable"
+                    message: "Selected shift slot is unavailable because capacity limit (1) is reached"
+                    details:
+                      - attribute: "slot_id"
+                        issue: "capacity_limit_reached"
+                    request_id: "req_90409"
+        422:
+          description: "Помилка валідації вхідних даних"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalid_uuid:
+                  value:
+                    error: "invalid_request"
+                    message: "Request validation failed"
+                    details:
+                      - attribute: "slot_id"
+                        issue: "must_be_valid_uuid"
+                    request_id: "req_90422"
+  "/bookings/{booking_id}":
+    get:
+      tags:
+        - "bookings"
+      summary: "Отримання інформації про конкретне бронювання"
+      parameters:
+        - name: "booking_id"
+          in: "path"
+          required: true
+          description: "UUID бронювання"
+          schema:
+            type: "string"
+            format: "uuid"
+      responses:
+        200:
+          description: "Деталі бронювання"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Booking"
+              examples:
+                booking_details:
+                  value:
+                    booking_id: "77777777-7777-4777-8777-777777777777"
+                    slot_id: "33333333-3333-4333-8333-333333333333"
+                    volunteer_id: "55555555-5555-4555-8555-555555555555"
+                    status: "confirmed"
+                    volunteer_note: "Маю досвід роботи на гуманітарному складі, прибуду за 15 хв."
+                    created_at: "2026-11-30T15:20:00Z"
+                    updated_at: "2026-11-30T15:35:00Z"
+                    cancelled_at: null
+        404:
+          description: "Бронювання не знайдено"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                not_found:
+                  value:
+                    error: "reference_not_found"
+                    message: "Booking was not found"
+                    details:
+                      - attribute: "booking_id"
+                        issue: "entity_does_not_exist"
+                    request_id: "req_80404"
+    patch:
+      tags:
+        - "bookings"
+      summary: "Зміна стану бронювання"
+      description: "Оновлює статус бронювання згідно з матрицею дозволених переходів: requested -> confirmed | cancelled; confirmed -> cancelled | completed. При переході у статус 'cancelled' автоматично заповнюється поле cancelled_at, а часовий слот знову стає доступним для бронювання."
+      parameters:
+        - name: "booking_id"
+          in: "path"
+          required: true
+          description: "UUID бронювання"
+          schema:
+            type: "string"
+            format: "uuid"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/BookingStatusUpdateRequest"
+            examples:
+              confirm_booking:
+                summary: "Підтвердження заявки координатором"
+                value:
+                  status: "confirmed"
+              cancel_booking:
+                summary: "Скасування бронювання"
+                value:
+                  status: "cancelled"
+      responses:
+        200:
+          description: "Статус бронювання успішно оновлено"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Booking"
+              examples:
+                cancelled_response:
+                  value:
+                    booking_id: "77777777-7777-4777-8777-777777777777"
+                    slot_id: "33333333-3333-4333-8333-333333333333"
+                    volunteer_id: "55555555-5555-4555-8555-555555555555"
+                    status: "cancelled"
+                    volunteer_note: "Маю досвід роботи на гуманітарному складі, прибуду за 15 хв."
+                    created_at: "2026-11-30T15:20:00Z"
+                    updated_at: "2026-11-30T16:05:00Z"
+                    cancelled_at: "2026-11-30T16:05:00Z"
+        404:
+          description: "Бронювання не знайдено"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+        409:
+          description: "Недозволений перехід між станами (наприклад, із cancelled у confirmed)"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalid_transition:
+                  value:
+                    error: "state_transition_not_allowed"
+                    message: "Transition from terminal status 'cancelled' is not allowed"
+                    details:
+                      - attribute: "status"
+                        issue: "terminal_state_reached"
+                    request_id: "req_70409"
+        422:
+          description: "Некоректне значення enum для поля status"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+  "/volunteers/{volunteer_id}":
+    get:
+      tags:
+        - "volunteers"
+      summary: "Отримання профілю волонтера"
+      parameters:
+        - name: "volunteer_id"
+          in: "path"
+          required: true
+          description: "UUID волонтера"
+          schema:
+            type: "string"
+            format: "uuid"
+      responses:
+        200:
+          description: "Дані профілю волонтера"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Volunteer"
+              examples:
+                volunteer_profile:
+                  value:
+                    volunteer_id: "55555555-5555-4555-8555-555555555555"
+                    full_name: "Бондарєв В'ячеслав Олегович"
+                    email: "v.bondariev@example.com"
+                    phone: "+380671234567"
+                    telegram_handle: "@slava_volunteer"
+                    is_active: true
+                    created_at: "2026-10-01T12:00:00Z"
+                    updated_at: "2026-10-01T12:00:00Z"
+        404:
+          description: "Волонтера не знайдено"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    EventCategory:
+      type: "string"
+      description: "Машинний код категорії волонтерського заходу"
+      enum:
+        - "humanitarian_aid"
+        - "medical_support"
+        - "logistics"
+        - "shelter_duty"
+        - "reconstruction"
+    BookingStatus:
+      type: "string"
+      description: "Поточний машинний код статусу бронювання"
+      enum:
+        - "requested"
+        - "confirmed"
+        - "cancelled"
+        - "completed"
+    Coordinator:
+      type: "object"
+      description: "Координатор або волонтерська організація, що адмініструє івенти"
+      required:
+        - "coordinator_id"
+        - "full_name"
+        - "email"
+        - "phone"
+        - "is_active"
+        - "created_at"
+        - "updated_at"
+      properties:
+        coordinator_id:
+          type: "string"
+          format: "uuid"
+          description: "Унікальний ідентифікатор координатора"
+        full_name:
+          type: "string"
+          description: "ПІБ відповідального координатора"
+        organization_name:
+          type: "string"
+          nullable: true
+          description: "Назва фонду або волонтерської ініціативи"
+        email:
+          type: "string"
+          format: "email"
+          description: "Контактна електронна пошта координатора (UNIQUE)"
+        phone:
+          type: "string"
+          description: "Контактний номер телефону координатора"
+        is_active:
+          type: "boolean"
+          description: "Ознака активності облікового запису"
+        created_at:
+          type: "string"
+          format: "date-time"
+          description: "Дата та час створення профілю в UTC (ISO 8601)"
+        updated_at:
+          type: "string"
+          format: "date-time"
+          description: "Дата та час останнього оновлення в UTC (ISO 8601)"
+    VolunteerEvent:
+      type: "object"
+      description: "Волонтерський захід або напрямок діяльності"
+      required:
+        - "event_id"
+        - "coordinator_id"
+        - "title"
+        - "location_address"
+        - "event_category"
+        - "is_active"
+        - "created_at"
+        - "updated_at"
+      properties:
+        event_id:
+          type: "string"
+          format: "uuid"
+          description: "Унікальний ідентифікатор волонтерського івенту"
+        coordinator_id:
+          type: "string"
+          format: "uuid"
+          description: "Посилання на організатора події (coordinator_id)"
+        title:
+          type: "string"
+          description: "Назва волонтерського заходу або робочого посту"
+        description:
+          type: "string"
+          nullable: true
+          description: "Детальний опис завдань та умов роботи"
+        location_address:
+          type: "string"
+          description: "Фізична адреса локації проведення"
+        event_category:
+          $ref: "#/components/schemas/EventCategory"
+        is_active:
+          type: "boolean"
+          description: "Ознака актуальності та відкритості події"
+        created_at:
+          type: "string"
+          format: "date-time"
+          description: "Час створення запису про подію в UTC (ISO 8601)"
+        updated_at:
+          type: "string"
+          format: "date-time"
+          description: "Час останнього редагування події в UTC (ISO 8601)"
+    ShiftSlot:
+      type: "object"
+      description: "Конкретний часовий інтервал (зміна), відкритий для бронювання волонтером (capacity = 1)"
+      required:
+        - "slot_id"
+        - "event_id"
+        - "start_at"
+        - "end_at"
+        - "is_active"
+        - "created_at"
+        - "updated_at"
+      properties:
+        slot_id:
+          type: "string"
+          format: "uuid"
+          description: "Унікальний ідентифікатор часового слота"
+        event_id:
+          type: "string"
+          format: "uuid"
+          description: "Посилання на волонтерський івент (event_id)"
+        start_at:
+          type: "string"
+          format: "date-time"
+          description: "Час початку волонтерської зміни в UTC (ISO 8601)"
+        end_at:
+          type: "string"
+          format: "date-time"
+          description: "Час завершення волонтерської зміни в UTC (ISO 8601)"
+        is_active:
+          type: "boolean"
+          description: "Чи відкритий слот для запису волонтерів"
+        created_at:
+          type: "string"
+          format: "date-time"
+          description: "Час створення слота в UTC (ISO 8601)"
+        updated_at:
+          type: "string"
+          format: "date-time"
+          description: "Час оновлення параметрів слота в UTC (ISO 8601)"
+    Volunteer:
+      type: "object"
+      description: "Зареєстрований волонтер, який здійснює запис на зміну"
+      required:
+        - "volunteer_id"
+        - "full_name"
+        - "email"
+        - "phone"
+        - "is_active"
+        - "created_at"
+        - "updated_at"
+      properties:
+        volunteer_id:
+          type: "string"
+          format: "uuid"
+          description: "Унікальний ідентифікатор волонтера"
+        full_name:
+          type: "string"
+          description: "ПІБ зареєстрованого волонтера"
+        email:
+          type: "string"
+          format: "email"
+          description: "Електронна пошта волонтера (UNIQUE)"
+        phone:
+          type: "string"
+          description: "Контактний номер телефону волонтера (UNIQUE)"
+        telegram_handle:
+          type: "string"
+          nullable: true
+          description: "Нікнейм волонтера у месенджері Telegram"
+        is_active:
+          type: "boolean"
+          description: "Ознака активності профілю волонтера"
+        created_at:
+          type: "string"
+          format: "date-time"
+          description: "Час реєстрації волонтера в UTC (ISO 8601)"
+        updated_at:
+          type: "string"
+          format: "date-time"
+          description: "Час останнього оновлення профілю в UTC (ISO 8601)"
+    Booking:
+      type: "object"
+      description: "Факт бронювання (запису) волонтера на конкретну часову зміну"
+      required:
+        - "booking_id"
+        - "slot_id"
+        - "volunteer_id"
+        - "status"
+        - "created_at"
+        - "updated_at"
+      properties:
+        booking_id:
+          type: "string"
+          format: "uuid"
+          description: "Унікальний ідентифікатор бронювання"
+        slot_id:
+          type: "string"
+          format: "uuid"
+          description: "Посилання на слот (унікальне для активних записів: requested, confirmed)"
+        volunteer_id:
+          type: "string"
+          format: "uuid"
+          description: "Посилання на волонтера"
+        status:
+          $ref: "#/components/schemas/BookingStatus"
+        volunteer_note:
+          type: "string"
+          nullable: true
+          description: "Коментар або примітка від волонтера"
+        created_at:
+          type: "string"
+          format: "date-time"
+          description: "Час створення бронювання в UTC (ISO 8601)"
+        updated_at:
+          type: "string"
+          format: "date-time"
+          description: "Час останньої зміни статусу запису в UTC (ISO 8601)"
+        cancelled_at:
+          type: "string"
+          format: "date-time"
+          nullable: true
+          description: "Час скасування бронювання в UTC (заповнюється лише при status = cancelled)"
+    BookingCreateRequest:
+      type: "object"
+      description: "Тіло запиту для створення бронювання волонтерської зміни"
+      required:
+        - "slot_id"
+        - "volunteer_id"
+      properties:
+        slot_id:
+          type: "string"
+          format: "uuid"
+          description: "UUID часового слота зміни"
+        volunteer_id:
+          type: "string"
+          format: "uuid"
+          description: "UUID зареєстрованого волонтера"
+        volunteer_note:
+          type: "string"
+          nullable: true
+          maxLength: 500
+          description: "Необов'язковий коментар волонтера під час запису"
+    BookingStatusUpdateRequest:
+      type: "object"
+      description: "Тіло запиту для зміни статусу бронювання"
+      required:
+        - "status"
+      properties:
+        status:
+          $ref: "#/components/schemas/BookingStatus"
+    VolunteerEventListResponse:
+      type: "object"
+      required:
+        - "items"
+        - "total"
+        - "limit"
+        - "offset"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/VolunteerEvent"
+        total:
+          type: "integer"
+          description: "Загальна кількість записів"
+        limit:
+          type: "integer"
+          description: "Ліміт елементів на сторінку"
+        offset:
+          type: "integer"
+          description: "Зміщення вибірки"
+    ShiftSlotListResponse:
+      type: "object"
+      required:
+        - "items"
+        - "total"
+        - "limit"
+        - "offset"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ShiftSlot"
+        total:
+          type: "integer"
+        limit:
+          type: "integer"
+        offset:
+          type: "integer"
+    BookingListResponse:
+      type: "object"
+      required:
+        - "items"
+        - "total"
+        - "limit"
+        - "offset"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Booking"
+        total:
+          type: "integer"
+        limit:
+          type: "integer"
+        offset:
+          type: "integer"
+    EventAvailabilityResponse:
+      type: "object"
+      required:
+        - "event_id"
+        - "capacity_per_slot"
+        - "available_slots"
+      properties:
+        event_id:
+          type: "string"
+          format: "uuid"
+        capacity_per_slot:
+          type: "integer"
+          example: 1
+          description: "Максимальна місткість слота (Варіант 8: capacity = 1)"
+        available_slots:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ShiftSlot"
+    ErrorDetail:
+      type: "object"
+      required:
+        - "attribute"
+        - "issue"
+      properties:
+        attribute:
+          type: "string"
+          description: "Назва атрибута або параметра, що спричинив помилку"
+        issue:
+          type: "string"
+          description: "Машинний код причини помилки"
+    Error:
+      type: "object"
+      description: "Єдиний формат відповіді про помилку для всіх маршрутів API"
+      required:
+        - "error"
+        - "message"
+        - "details"
+        - "request_id"
+      properties:
+        error:
+          type: "string"
+          description: "Стабільний машинний код помилки"
+          enum:
+            - "invalid_request"
+            - "reference_not_found"
+            - "slot_unavailable"
+            - "invalid_enum_value"
+            - "state_transition_not_allowed"
+        message:
+          type: "string"
+          description: "Короткий зрозумілий опис помилки без передачі зайвих PII"
+        details:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ErrorDetail"
+        request_id:
+          type: "string"
+          description: "Унікальний ідентифікатор запиту для трасування"
